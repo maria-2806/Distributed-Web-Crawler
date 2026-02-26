@@ -1,18 +1,70 @@
 package com.crawler.web_crawler.service;
 
-import com.crawler.web_crawler.model.PageData;
+import java.io.IOException;
+import java.time.LocalDateTime;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.select.Elements;
+import org.redisson.api.RBloomFilter;
 import org.springframework.stereotype.Service;
 
-import java.io.IOException;
-import java.util.Set;
-import java.util.stream.Collectors;
+import com.crawler.web_crawler.entity.PageEntity;
+import com.crawler.web_crawler.model.PageData;
+import com.crawler.web_crawler.repository.PageRepository;
 
 @Service
 public class CrawlService {
 
+    private final PageRepository pageRepository;
+    private final RBloomFilter<String> urlBloomFilter;
+    private final KafkaProducerService kafkaProducerService; 
+
+    public CrawlService(PageRepository pageRepository, 
+                        RBloomFilter<String> urlBloomFilter, 
+                        KafkaProducerService kafkaProducerService) {
+        this.pageRepository = pageRepository;
+        this.urlBloomFilter = urlBloomFilter;
+        this.kafkaProducerService = kafkaProducerService;
+    }
+
+    public void processUrl(String url) {
+        if (urlBloomFilter.contains(url)) {
+            return; 
+        }
+
+        try {
+            PageData data = crawl(url);
+
+            // 2. Save the current page to Postgres
+            PageEntity entity = PageEntity.builder()
+                    .url(data.getUrl())
+                    .title(data.getTitle())
+                    .description(data.getDescription())
+                    .content(data.getTextContent())
+                    .crawledAt(LocalDateTime.now())
+                    .build();
+            pageRepository.save(entity);
+
+            // 3. Mark as visited in Bloom Filter
+            urlBloomFilter.add(url);
+
+            // 4. Feed the discovered links back into Kafka
+            for (String discoveredLink : data.getDiscoveredLinks()) {
+                // Only send links from the same domain to avoid crawling the whole internet at once!
+                if (discoveredLink.contains("wikipedia.org")) { 
+                    kafkaProducerService.sendUrl(discoveredLink);
+                }
+            }
+
+            System.out.println("✅ Indexed and queued links for: " + url);
+
+        } catch (Exception e) {
+            System.err.println("❌ Failed " + url + ": " + e.getMessage());
+        }
+    }
     public PageData crawl(String url) throws IOException {
         // 1. Connect and download the HTML
         // We set a User-Agent so websites know we are a (polite) crawler

@@ -10,7 +10,7 @@ import org.jsoup.nodes.Document;
 import org.jsoup.select.Elements;
 import org.redisson.api.RBloomFilter;
 import org.springframework.stereotype.Service;
-
+import org.redisson.api.RedissonClient;
 import com.crawler.web_crawler.entity.PageEntity;
 import com.crawler.web_crawler.model.PageData;
 import com.crawler.web_crawler.repository.PageRepository;
@@ -21,19 +21,44 @@ public class CrawlService {
     private final PageRepository pageRepository;
     private final RBloomFilter<String> urlBloomFilter;
     private final KafkaProducerService kafkaProducerService; 
-
+    private final RedissonClient redissonClient;
+    
     public CrawlService(PageRepository pageRepository, 
                         RBloomFilter<String> urlBloomFilter, 
                         KafkaProducerService kafkaProducerService) {
         this.pageRepository = pageRepository;
         this.urlBloomFilter = urlBloomFilter;
         this.kafkaProducerService = kafkaProducerService;
+        this.redissonClient = redissonClient; 
     }
-
-    public void processUrl(String url) {
-        if (urlBloomFilter.contains(url)) {
-            return; 
+    private boolean isPoliteToCrawl(String url) {
+    try {
+        String domain = java.net.URI.create(url).getHost();        
+        String redisKey = "rate-limit:" + domain;
+        
+        // Use Redis to see if we've hit this domain in the last 2 seconds
+        Boolean recentlyVisited = redissonClient.getBucket(redisKey).isExists();
+        
+        if (recentlyVisited) {
+            return false; // Not polite yet!
         }
+        
+        // Set a "Lock" for 2 seconds for this domain
+        redissonClient.getBucket(redisKey).set("locked", java.time.Duration.ofSeconds(2));
+        return true;
+        
+    } catch (Exception e) {
+        return false;
+    }
+    }
+    public void processUrl(String url) {
+        if (urlBloomFilter.contains(url)) return;
+
+    if (!isPoliteToCrawl(url)) {
+        // Not time yet? Push it back to Kafka to process later
+        kafkaProducerService.sendUrl(url);
+        return;
+    }
 
         try {
             PageData data = crawl(url);

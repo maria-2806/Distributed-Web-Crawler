@@ -10,9 +10,11 @@ import java.util.TimeZone;
 @SpringBootApplication
 public class WebCrawlerApplication {
 
-    public static void main(String[] args) {
-        // Ensuring the JVM uses UTC to match our Postgres connection string
+    static {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+    }
+
+    public static void main(String[] args) {
         SpringApplication.run(WebCrawlerApplication.class, args);
     }
 

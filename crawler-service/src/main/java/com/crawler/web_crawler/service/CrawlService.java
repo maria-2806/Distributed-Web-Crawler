@@ -125,14 +125,13 @@ public class CrawlService {
 
         PageData data = crawl(normalizedUrl);
 
-        // 5. Save metadata to Postgres
-        PageEntity entity = PageEntity.builder()
-                .url(data.getUrl())
-                .title(data.getTitle())
-                .description(data.getDescription())
-                .content(data.getTextContent())
-                .crawledAt(LocalDateTime.now())
-                .build();
+        // 5. Save metadata to Postgres (Upsert to prevent duplicate key violations)
+        PageEntity entity = pageRepository.findByUrl(data.getUrl())
+                .orElseGet(() -> PageEntity.builder().url(data.getUrl()).build());
+        entity.setTitle(data.getTitle());
+        entity.setDescription(data.getDescription());
+        entity.setContent(data.getTextContent());
+        entity.setCrawledAt(LocalDateTime.now());
         pageRepository.save(entity);
 
         // 6. Loop discovered links back to Kafka Frontier

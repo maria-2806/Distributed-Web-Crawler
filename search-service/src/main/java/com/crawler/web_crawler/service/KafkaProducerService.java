@@ -7,13 +7,28 @@ import org.springframework.stereotype.Service;
 public class KafkaProducerService {
 
     private final KafkaTemplate<String, String> kafkaTemplate;
-    private static final String TOPIC = "url-queue";
-
     public KafkaProducerService(KafkaTemplate<String, String> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
     }
 
     public void sendUrl(String url) {
-        kafkaTemplate.send(TOPIC, url);
+        String topic = getTopicForUrl(url);
+        kafkaTemplate.send(topic, url);
+    }
+
+    private String getTopicForUrl(String url) {
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            String host = uri.getHost();
+            if (host != null) {
+                String domain = host.startsWith("www.") ? host.substring(4) : host;
+                if (domain.endsWith(".edu") || domain.endsWith(".gov")) {
+                    return "url-queue-high";
+                }
+            }
+        } catch (Exception e) {
+            // Fallback to default queue on parsing errors
+        }
+        return "url-queue";
     }
 }

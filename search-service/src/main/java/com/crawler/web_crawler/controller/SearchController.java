@@ -2,6 +2,7 @@ package com.crawler.web_crawler.controller;
 
 import com.crawler.web_crawler.entity.PageEntity;
 import com.crawler.web_crawler.repository.PageRepository;
+import com.crawler.web_crawler.service.KafkaProducerService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -12,9 +13,11 @@ import java.util.stream.Collectors;
 public class SearchController {
 
     private final PageRepository pageRepository;
+    private final KafkaProducerService kafkaProducerService;
 
-    public SearchController(PageRepository pageRepository) {
+    public SearchController(PageRepository pageRepository, KafkaProducerService kafkaProducerService) {
         this.pageRepository = pageRepository;
+        this.kafkaProducerService = kafkaProducerService;
     }
 
     @GetMapping("/search")
@@ -27,6 +30,12 @@ public class SearchController {
         return results.stream()
                 .map(page -> new SearchResult(page.getTitle(), page.getUrl(), page.getDescription()))
                 .collect(Collectors.toList());
+    }
+
+    @GetMapping("/seed")
+    public String seed(@RequestParam String url) {
+        kafkaProducerService.sendUrl(url);
+        return "📥 Seeded URL: " + url;
     }
 
     // Small inner DTO record for clean JSON output representation

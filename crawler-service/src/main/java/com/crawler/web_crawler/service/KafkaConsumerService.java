@@ -12,9 +12,27 @@ public class KafkaConsumerService {
         this.crawlService = crawlService;
     }
 
-    @KafkaListener(topics = "url-queue", groupId = "crawler-group")
-    public void consume(String url) {
-        System.out.println("Kafka received URL: " + url);
-        crawlService.processUrl(url);
+    @KafkaListener(topics = "url-queue", groupId = "${spring.kafka.consumer.group-id}")
+    public void consumeDefaultPriority(String url) {
+        System.out.println("📥 [DEFAULT PRIORITY] Kafka received URL: " + url);
+        try {
+            crawlService.processUrl(url);
+        } catch (Throwable t) {
+            System.err.println("❌ Error in default priority listener for URL " + url + ": " + t.getClass().getName() + " - " + t.getMessage());
+            t.printStackTrace();
+            throw t;
+        }
+    }
+
+    @KafkaListener(topics = "url-queue-high", groupId = "${spring.kafka.consumer.group-id}")
+    public void consumeHighPriority(String url) {
+        System.out.println("🔥 [HIGH PRIORITY] Kafka received URL: " + url);
+        try {
+            crawlService.processUrl(url);
+        } catch (Throwable t) {
+            System.err.println("❌ Error in high priority listener for URL " + url + ": " + t.getClass().getName() + " - " + t.getMessage());
+            t.printStackTrace();
+            throw t;
+        }
     }
 }

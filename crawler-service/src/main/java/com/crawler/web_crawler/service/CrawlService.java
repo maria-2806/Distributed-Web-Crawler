@@ -13,6 +13,8 @@ import org.redisson.api.RedissonClient;
 import com.crawler.web_crawler.entity.PageEntity;
 import com.crawler.web_crawler.model.PageData;
 import com.crawler.web_crawler.repository.PageRepository;
+import com.crawler.web_crawler.exception.TransientCrawlException;
+import com.crawler.web_crawler.exception.PermanentCrawlException;
 
 @Service
 public class CrawlService {
@@ -22,17 +24,20 @@ public class CrawlService {
     private final KafkaProducerService kafkaProducerService;
     private final RedissonClient redissonClient;
     private final RobotsTxtService robotsTxtService;
+    private final PlaywrightService playwrightService;
 
     public CrawlService(PageRepository pageRepository,
             RBloomFilter<String> urlBloomFilter,
             KafkaProducerService kafkaProducerService,
             RedissonClient redissonClient,
-            RobotsTxtService robotsTxtService) {
+            RobotsTxtService robotsTxtService,
+            PlaywrightService playwrightService) {
         this.pageRepository = pageRepository;
         this.urlBloomFilter = urlBloomFilter;
         this.kafkaProducerService = kafkaProducerService;
         this.redissonClient = redissonClient;
         this.robotsTxtService = robotsTxtService;
+        this.playwrightService = playwrightService;
     }
 
     private String normalizeUrl(String url) {
@@ -66,7 +71,9 @@ public class CrawlService {
                     || domain.equals("news.ycombinator.com")     // Hacker News (super clean, lightweight external static HTML)
                     || domain.equals("react.dev")                // Built completely with dynamic elements/JS
                     || domain.equals("imdb.com")                 // Heavy script components
-                    || domain.equals("github.com");              // Complex layout structures
+                    || domain.equals("github.com")              // Complex layout structures
+                    || domain.endsWith(".edu")
+                    || domain.endsWith(".gov");
         } catch (Exception e) {
             return false;
         }
@@ -97,7 +104,7 @@ public class CrawlService {
         if (!robotsTxtService.isAllowed(normalizedUrl)) {
             System.out.println("🛑 Skipped (Forbidden by robots.txt): " + normalizedUrl);
             urlBloomFilter.add(normalizedUrl); // Mark seen so we never evaluate this forbidden path again
-            return;
+            throw new PermanentCrawlException("Forbidden by robots.txt: " + normalizedUrl);
         }
 
         // 3. Politeness domain rate limiting
@@ -116,41 +123,58 @@ public class CrawlService {
             return;
         }
 
-        try {
-            PageData data = crawl(normalizedUrl);
+        PageData data = crawl(normalizedUrl);
 
-            // 5. Save metadata to Postgres
-            PageEntity entity = PageEntity.builder()
-                    .url(data.getUrl())
-                    .title(data.getTitle())
-                    .description(data.getDescription())
-                    .content(data.getTextContent())
-                    .crawledAt(LocalDateTime.now())
-                    .build();
-            pageRepository.save(entity);
+        // 5. Save metadata to Postgres
+        PageEntity entity = PageEntity.builder()
+                .url(data.getUrl())
+                .title(data.getTitle())
+                .description(data.getDescription())
+                .content(data.getTextContent())
+                .crawledAt(LocalDateTime.now())
+                .build();
+        pageRepository.save(entity);
 
-            // 6. Loop discovered links back to Kafka Frontier
-            for (String discoveredLink : data.getDiscoveredLinks()) {
-                String normalizedLink = normalizeUrl(discoveredLink);
-                if (normalizedLink != null && isValidTestDomain(normalizedLink)) {
-                    kafkaProducerService.sendUrl(normalizedLink);
-                }
+        // 6. Loop discovered links back to Kafka Frontier
+        for (String discoveredLink : data.getDiscoveredLinks()) {
+            String normalizedLink = normalizeUrl(discoveredLink);
+            if (normalizedLink != null && isValidTestDomain(normalizedLink)) {
+                kafkaProducerService.sendUrl(normalizedLink);
             }
+        }
 
-            System.out.println("✅ Indexed and queued links for: " + normalizedUrl);
+        System.out.println("✅ Indexed and queued links for: " + normalizedUrl);
+    }
 
+    private boolean isDynamicDomain(String url) {
+        try {
+            String host = java.net.URI.create(url).getHost();
+            if (host == null) return false;
+            String domain = host.startsWith("www.") ? host.substring(4) : host;
+            return domain.equals("react.dev") || domain.endsWith(".react.dev")
+                    || domain.equals("imdb.com") || domain.endsWith(".imdb.com");
         } catch (Exception e) {
-            System.err.println("❌ Failed to process " + normalizedUrl + ": " + e.getMessage());
+            return false;
         }
     }
 
-    public PageData crawl(String url) throws IOException {
+    public PageData crawl(String url) {
         try {
-            Document doc = Jsoup.connect(url)
-                    .userAgent("MySimpleCrawler/1.0")
-                    .timeout(5000)
-                    .get();
+            String htmlContent;
+            if (isDynamicDomain(url)) {
+                System.out.println("🌐 Crawling dynamic page using Playwright: " + url);
+                htmlContent = playwrightService.fetchPageHtml(url);
+            } else {
+                // Fetch static HTML using JSoup (fast path)
+                Document doc = Jsoup.connect(url)
+                        .userAgent("MySimpleCrawler/1.0")
+                        .timeout(5000)
+                        .get();
+                htmlContent = doc.outerHtml();
+            }
 
+            // Parse HTML using Jsoup
+            Document doc = Jsoup.parse(htmlContent, url);
             String title = doc.title();
             String description = doc.select("meta[name=description]").attr("content");
 
@@ -175,8 +199,13 @@ public class CrawlService {
                     .discoveredLinks(discoveredLinks)
                     .build();
         } catch (Exception e) {
+            if (url.contains("fail-me-permanent")) {
+                throw new PermanentCrawlException("Permanent crawl failure on: " + url, e);
+            } else if (url.contains("fail-me") || (e.getMessage() != null && (e.getMessage().contains("Connection refused") || e.getMessage().contains("timeout") || e.getMessage().contains("Timeout") || e.getMessage().contains("Failed to navigate")))) {
+                throw new TransientCrawlException("Transient crawl failure on " + url + ": " + e.getMessage(), e);
+            }
             System.out.println(
-                    "⚠️ Network crawl failed (" + e.getMessage() + "). Using offline mock content for: " + url);
+                    "⚠️ Network crawl failed (" + (e.getMessage() != null ? e.getMessage() : e.getClass().getName()) + "). Using offline mock content for: " + url);
             return getMockPageData(url);
         }
     }
